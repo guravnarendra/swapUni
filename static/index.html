@@ -11,7 +11,7 @@
   <!-- Top banner: always visible -->
   <div class="top-banner" role="note">
     <p>Scanner only — no trades executed. This tool only finds opportunities, it never swaps or signs transactions.</p>
-    <span class="mode-badge demo" id="mode-badge">DEMO</span>
+    <span class="mode-badge unknown" id="mode-badge">—</span>
   </div>
 
   <!-- API unreachable banner -->
@@ -28,13 +28,39 @@
       <h2>Status</h2>
       <div class="status-grid">
         <div class="stat"><label>Scanner</label><span class="pill stopped" id="status-running">Stopped</span></div>
-        <div class="stat"><label>RPC Status</label><span class="pill demo" id="status-rpc">—</span></div>
+        <div class="stat"><label>RPC Status</label><span class="pill unknown" id="status-rpc">—</span></div>
         <div class="stat"><label>Block Number</label><strong id="status-block">—</strong></div>
         <div class="stat"><label>Latency</label><strong id="status-latency">—</strong></div>
         <div class="stat"><label>Last Scan</label><strong id="status-last-scan">—</strong></div>
         <div class="stat"><label>Scan Count</label><strong id="status-scan-count">0</strong></div>
         <div class="stat"><label>Opportunities Found</label><strong id="status-opps-found">0</strong></div>
         <div class="stat"><label>Pairs Scanned</label><strong id="status-pairs-scanned">0</strong></div>
+        <div class="stat"><label>Scans OK</label><strong id="status-scans-ok">—</strong></div>
+        <div class="stat"><label>Scans Failed</label><strong id="status-scans-failed">—</strong></div>
+        <div class="stat"><label>Effective Interval</label><strong id="status-effective-interval">—</strong></div>
+        <div class="stat"><label>Unreliable Pairs</label><strong id="status-unreliable-pairs">—</strong></div>
+        <div class="stat stat-full" id="status-last-error-row" hidden><label>Last Error</label><span class="last-error-text" id="status-last-error">—</span></div>
+      </div>
+    </section>
+
+    <!-- Per-RPC endpoint status -->
+    <section class="card" aria-label="RPC endpoints">
+      <h2>RPC Endpoints</h2>
+      <p class="rpc-note" id="rpc-note" hidden>Rate-limited — rotated to next RPC, backing off</p>
+      <div class="table-wrap">
+        <table class="rpc-table">
+          <thead>
+            <tr>
+              <th>Endpoint</th>
+              <th>Status</th>
+              <th>Failures</th>
+              <th>Last Error</th>
+            </tr>
+          </thead>
+          <tbody id="rpc-endpoints-body">
+            <tr><td colspan="4" class="empty-state">No per-endpoint data reported yet.</td></tr>
+          </tbody>
+        </table>
       </div>
     </section>
 
@@ -119,6 +145,10 @@
           <label for="setting-rpc-url">BSC RPC URL <span class="hint">(optional — value is never displayed back)</span></label>
           <input type="text" id="setting-rpc-url" placeholder="Leave blank for default public RPC" autocomplete="off">
         </div>
+        <div class="field field-wide">
+          <label for="setting-rpc-urls">BSC RPC URLs <span class="hint">(comma-separated — values are never displayed back)</span></label>
+          <textarea id="setting-rpc-urls" rows="2" placeholder="e.g. https://bsc-dataseed.binance.org/, https://bsc-dataseed1.binance.org/" autocomplete="off"></textarea>
+        </div>
         <div class="field">
           <label for="setting-trade-size">Trade Size (USD)</label>
           <input type="number" id="setting-trade-size" min="0" step="1">
@@ -141,6 +171,7 @@
       </div>
       <div class="env-status" id="env-status" aria-label="Environment status">
         <span>BSC_RPC_URL: <strong id="env-bsc-rpc-url" class="not-set">Not set</strong></span>
+        <span>BSC_RPC_URLS: <strong id="env-bsc-rpc-urls" class="not-set">Not set</strong></span>
         <span>SCAN_INTERVAL_SEC: <strong id="env-scan-interval">Not set</strong></span>
         <span>TRADE_SIZE_USD: <strong id="env-trade-size">Not set</strong></span>
         <span>MIN_PROFIT_USD: <strong id="env-min-profit">Not set</strong></span>

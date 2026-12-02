@@ -1,22 +1,32 @@
 'use strict';
 
 /* BSC Arb Finder — scanner only, no trading.
+   Live data only: there is no fallback / fake-price mode. When the RPC is
+   down the UI says so plainly and shows no opportunities (stale rows are
+   cleared, never presented as current).
    Polls: GET /api/status, /api/opportunities, /api/logs
    Actions: POST /api/scan/start, /api/scan/stop, /api/config
    Reads:  GET /api/config, /api/pairs, /health
+   Newer backend fields (rpc_endpoints, scans_ok/scans_failed,
+   effective_scan_interval_sec, unreliable_pairs, last_error, bsc_rpc_urls)
+   are rendered when present and tolerated when absent.
 */
 
 var state = {
   opportunities: [],
   best: null,
   scannedAt: null,
-  mode: 'demo',
+  mode: 'unknown',
+  rpcStatus: 'unknown',
   scanIntervalSec: 10,
+  effectiveScanIntervalSec: null,
   running: false,
   sortKey: 'net_profit_usd',
   sortDir: -1, // -1 = desc, 1 = asc
   pollTimer: null,
-  apiDown: false
+  apiDown: false,
+  rpcDown: false,
+  lastError: null
 };
 
 var filters = {
@@ -65,6 +75,14 @@ function fmtTime(value) {
   return d.toLocaleString();
 }
 
+/* First non-null/non-undefined candidate, else null. */
+function firstPresent() {
+  for (var i = 0; i < arguments.length; i++) {
+    if (arguments[i] !== undefined && arguments[i] !== null) return arguments[i];
+  }
+  return null;
+}
+
 function showToast(message, isError) {
   var toast = $('toast');
   toast.textContent = message;
@@ -75,7 +93,19 @@ function showToast(message, isError) {
   }, 3500);
 }
 
-function showErrorBanner(message) {
+/* RPC-down banner: exact headline, escaped last_error, hint. Never a toast
+   per poll — the banner text is updated in place. */
+function showRpcDownBanner(lastError) {
+  var banner = $('error-banner');
+  var html = '<strong>Live RPC down — no data, no fake prices.</strong>';
+  if (lastError) html += ' ' + escHtml(lastError);
+  html += ' <span class="error-hint">Check BSC_RPC_URLS in Settings / environment and try again.</span>';
+  banner.innerHTML = html;
+  banner.classList.add('visible');
+  state.apiDown = false;
+}
+
+function showApiBanner(message) {
   var banner = $('error-banner');
   banner.textContent = message;
   banner.classList.add('visible');
@@ -97,26 +127,142 @@ async function fetchJson(url, options) {
   return res.json();
 }
 
+/* ---------- RPC-down detection ---------- */
+
+/* Down when the backend says so (mode "error", rpc_status "error"/"down"),
+   or when it reports any mode other than "live" — only "live" means real
+   prices, anything else is no-live-data and must never be shown as data.
+   A missing mode field is tolerated (judged by rpc_status alone). */
+function isRpcDown(mode, rpcStatus) {
+  var m = String(mode || '').toLowerCase();
+  var r = String(rpcStatus || '').toLowerCase();
+  if (r === 'error' || r === 'down') return true;
+  if (m && m !== 'live') return true;
+  return false;
+}
+
+function renderModeBadge() {
+  var badge = $('mode-badge');
+  if (state.rpcDown) {
+    badge.textContent = 'RPC DOWN';
+    badge.className = 'mode-badge down';
+  } else if (state.rpcStatus === 'ok' || state.rpcStatus === 'degraded') {
+    badge.textContent = 'LIVE';
+    badge.className = 'mode-badge live';
+  } else {
+    badge.textContent = '—';
+    badge.className = 'mode-badge unknown';
+  }
+}
+
+/* Drop any rows fetched before the outage — they are not current data. */
+function clearStaleOpportunities() {
+  state.opportunities = [];
+  state.best = null;
+  state.scannedAt = null;
+  renderBest();
+  renderTable();
+}
+
+/* ---------- RPC endpoints panel ---------- */
+
+/* Hostname only — never echo a full RPC URL (or its path/query) into the page. */
+function maskEndpointHost(ep, index) {
+  var masked = ep.masked_host || ep.host || ep.hostname || ep.name;
+  if (masked) return String(masked);
+  var url = ep.url || ep.rpc_url || ep.endpoint;
+  if (url) {
+    try { return new URL(String(url)).hostname; } catch (e) { /* fall through */ }
+    return 'endpoint ' + (index + 1);
+  }
+  return 'endpoint ' + (index + 1);
+}
+
+function endpointStatusInfo(raw) {
+  var s = String(raw || 'unknown').toLowerCase();
+  if (s === 'ok' || s === 'healthy' || s === 'up') return { label: 'ok', cls: 'ok' };
+  if (s === 'cooling_down' || s === 'cooling' || s === 'backoff' ||
+      s === 'backing_off' || s === 'rate_limited' || s === 'rate-limited') {
+    return { label: 'cooling down', cls: 'degraded' };
+  }
+  if (s === 'down' || s === 'error' || s === 'failed') return { label: 'down', cls: 'error' };
+  return { label: s, cls: 'unknown' };
+}
+
+function renderRpcPanel(data) {
+  var body = $('rpc-endpoints-body');
+  var note = $('rpc-note');
+  var endpoints = Array.isArray(data.rpc_endpoints) ? data.rpc_endpoints : null;
+  var cooling = false;
+
+  if (endpoints && endpoints.length) {
+    body.innerHTML = endpoints.map(function (ep, i) {
+      var info = endpointStatusInfo(ep.status);
+      if (info.cls === 'degraded') cooling = true;
+      var failures = firstPresent(ep.failures, ep.failure_count, ep.fail_count);
+      var err = firstPresent(ep.last_error, ep.error, ep.lastError);
+      return '<tr>' +
+        '<td>' + escHtml(maskEndpointHost(ep, i)) + '</td>' +
+        '<td><span class="pill ' + info.cls + '">' + escHtml(info.label) + '</span></td>' +
+        '<td>' + (failures != null ? escHtml(failures) : '—') + '</td>' +
+        '<td>' + (err ? escHtml(err) : '—') + '</td>' +
+        '</tr>';
+    }).join('');
+  } else {
+    body.innerHTML = '<tr><td colspan="4" class="empty-state">' +
+      'No per-endpoint data reported yet.</td></tr>';
+  }
+
+  // 429 / backoff signals: an endpoint cooling down, a degraded RPC with a
+  // 429 in the last error, or an explicit backend backoff flag.
+  if (!cooling && state.rpcStatus === 'degraded' && state.lastError &&
+      /429/.test(String(state.lastError))) cooling = true;
+  if (!cooling && (data.cooling_down || data.backoff || data.backoff_until ||
+      data.rate_limited || data.rotating)) cooling = true;
+
+  // Update the note in place — never a toast per poll.
+  if (cooling) {
+    note.textContent = 'Rate-limited — rotated to next RPC, backing off';
+    note.classList.add('visible');
+    note.hidden = false;
+  } else {
+    note.classList.remove('visible');
+    note.hidden = true;
+  }
+}
+
 /* ---------- status ---------- */
 
 function renderStatus(data) {
   state.running = !!data.running;
-  state.mode = data.mode || 'demo';
+  state.mode = String(data.mode || 'unknown').toLowerCase();
+  state.rpcStatus = String(data.rpc_status || 'unknown').toLowerCase();
+  state.lastError = data.last_error != null ? String(data.last_error) : null;
+  state.rpcDown = isRpcDown(state.mode, state.rpcStatus);
   if (data.scan_interval_sec) state.scanIntervalSec = Number(data.scan_interval_sec);
+  var effective = firstPresent(data.effective_scan_interval_sec, data.effective_interval_sec);
+  state.effectiveScanIntervalSec = effective != null ? Number(effective) : null;
 
-  var modeBadge = $('mode-badge');
-  var modeText = state.mode.toUpperCase();
-  modeBadge.textContent = modeText;
-  modeBadge.className = 'mode-badge ' + (state.mode === 'live' ? 'live' : 'demo');
+  renderModeBadge();
 
   var runningEl = $('status-running');
   runningEl.textContent = state.running ? 'Running' : 'Stopped';
   runningEl.className = 'pill ' + (state.running ? 'running' : 'stopped');
 
   var rpcEl = $('status-rpc');
-  var rpc = String(data.rpc_status || 'demo').toLowerCase();
-  rpcEl.textContent = data.rpc_status || '—';
-  rpcEl.className = 'pill ' + (rpc === 'ok' ? 'ok' : rpc === 'degraded' || rpc === 'demo' ? 'degraded' : 'error');
+  if (state.rpcStatus === 'ok') {
+    rpcEl.textContent = 'ok';
+    rpcEl.className = 'pill ok';
+  } else if (state.rpcStatus === 'degraded') {
+    rpcEl.textContent = 'degraded';
+    rpcEl.className = 'pill degraded';
+  } else if (state.rpcStatus === 'error' || state.rpcStatus === 'down') {
+    rpcEl.textContent = state.rpcStatus;
+    rpcEl.className = 'pill error';
+  } else {
+    rpcEl.textContent = '—';
+    rpcEl.className = 'pill unknown';
+  }
 
   $('status-block').textContent = data.block_number != null ? String(data.block_number) : '—';
   $('status-latency').textContent = data.latency_ms != null ? Number(data.latency_ms).toFixed(0) + ' ms' : '—';
@@ -125,9 +271,47 @@ function renderStatus(data) {
   $('status-opps-found').textContent = String(data.opportunities_found || 0);
   $('status-pairs-scanned').textContent = String(data.pairs_scanned || 0);
 
+  var scansOk = firstPresent(data.scans_ok, data.scans_succeeded, data.successful_scans);
+  var scansFailed = firstPresent(data.scans_failed, data.failed_scans, data.scans_failed_count);
+  $('status-scans-ok').textContent = scansOk != null ? String(scansOk) : '—';
+  $('status-scans-failed').textContent = scansFailed != null ? String(scansFailed) : '—';
+
+  var effEl = $('status-effective-interval');
+  if (state.effectiveScanIntervalSec != null) {
+    effEl.textContent = state.effectiveScanIntervalSec + 's' +
+      (state.scanIntervalSec && state.effectiveScanIntervalSec !== state.scanIntervalSec
+        ? ' (configured ' + state.scanIntervalSec + 's)' : '');
+  } else if (data.scan_interval_sec != null) {
+    effEl.textContent = Number(data.scan_interval_sec) + 's';
+  } else {
+    effEl.textContent = '—';
+  }
+
+  var unreliable = data.unreliable_pairs;
+  $('status-unreliable-pairs').textContent =
+    Array.isArray(unreliable) ? (unreliable.length ? unreliable.join(', ') : 'None') : '—';
+
+  var errRow = $('status-last-error-row');
+  if (state.lastError) {
+    $('status-last-error').textContent = state.lastError;
+    errRow.hidden = false;
+  } else {
+    errRow.hidden = true;
+  }
+
+  renderRpcPanel(data);
+
   $('btn-start').disabled = state.running;
   $('btn-stop').disabled = !state.running;
-  $('refresh-note').textContent = 'Auto-refresh: every ' + state.scanIntervalSec + 's';
+  var refreshSec = state.effectiveScanIntervalSec || state.scanIntervalSec;
+  $('refresh-note').textContent = 'Auto-refresh: every ' + refreshSec + 's';
+
+  if (state.rpcDown) {
+    showRpcDownBanner(state.lastError);
+    clearStaleOpportunities();
+  } else {
+    hideErrorBanner();
+  }
 }
 
 async function loadStatus() {
@@ -163,6 +347,11 @@ function applyFiltersAndSort(list) {
 function renderBest() {
   var card = $('best-card');
   var content = $('best-content');
+  if (state.rpcDown) {
+    card.classList.add('none');
+    content.innerHTML = '<p class="empty-state">No live data — RPC down.</p>';
+    return;
+  }
   var best = state.best;
   if (!best) {
     card.classList.add('none');
@@ -197,7 +386,9 @@ function renderTable() {
   thNet.textContent = 'Net Profit $ ' + (state.sortKey === 'net_profit_usd' ? (state.sortDir === -1 ? '↓' : '↑') : '↕');
   thSpread.textContent = 'Spread % ' + (state.sortKey === 'spread_pct' ? (state.sortDir === -1 ? '↓' : '↑') : '↕');
 
-  if (!rows.length) {
+  if (state.rpcDown) {
+    body.innerHTML = '<tr><td colspan="10" class="empty-state">No live data — RPC down</td></tr>';
+  } else if (!rows.length) {
     body.innerHTML = '<tr><td colspan="10" class="empty-state">' +
       (state.opportunities.length ? 'No opportunities match the current filters.' : 'No opportunities found yet.') +
       '</td></tr>';
@@ -220,21 +411,33 @@ function renderTable() {
         '</tr>';
     }).join('');
   }
-  $('opps-count').textContent = rows.length + ' shown / ' + state.opportunities.length + ' total' +
-    (state.scannedAt ? ' · scanned at ' + fmtTime(state.scannedAt) : '');
+  $('opps-count').textContent = state.rpcDown
+    ? '0 shown / 0 total · RPC down — stale data cleared'
+    : rows.length + ' shown / ' + state.opportunities.length + ' total' +
+      (state.scannedAt ? ' · scanned at ' + fmtTime(state.scannedAt) : '');
 }
 
 async function loadOpportunities() {
   var data = await fetchJson('/api/opportunities');
+  // A no-live-data payload must never repopulate the table.
+  var m = String(data.mode || '').toLowerCase();
+  if (isRpcDown(m, null)) {
+    state.rpcDown = true;
+    state.mode = 'error';
+    renderModeBadge();
+    showRpcDownBanner(state.lastError);
+    clearStaleOpportunities();
+    return;
+  }
+  if (state.rpcDown) {
+    // /api/status already said the RPC is down: do not show rows that may
+    // predate the outage.
+    clearStaleOpportunities();
+    return;
+  }
   state.opportunities = Array.isArray(data.opportunities) ? data.opportunities : [];
   state.best = data.best || null;
   state.scannedAt = data.scanned_at || null;
-  if (data.mode) {
-    state.mode = data.mode;
-    var modeBadge = $('mode-badge');
-    modeBadge.textContent = data.mode.toUpperCase();
-    modeBadge.className = 'mode-badge ' + (data.mode === 'live' ? 'live' : 'demo');
-  }
   renderBest();
   renderTable();
 }
@@ -272,6 +475,7 @@ function renderEnvStatus(config) {
     el.className = isSet ? 'set' : 'not-set';
   }
   setBool('env-bsc-rpc-url', !!config.bsc_rpc_url_set);
+  setBool('env-bsc-rpc-urls', !!firstPresent(config.bsc_rpc_urls_set, config.bsc_rpc_urls));
   setBool('env-scan-interval', config.scan_interval_sec != null);
   setBool('env-trade-size', config.trade_size_usd != null);
   setBool('env-min-profit', config.min_profit_usd != null);
@@ -281,8 +485,8 @@ function renderEnvStatus(config) {
 async function loadConfig() {
   var data = await fetchJson('/api/config');
   renderEnvStatus(data);
-  // Prefill settings + filters from backend config (RPC URL input stays blank:
-  // its value is never displayed back).
+  // Prefill settings + filters from backend config (RPC inputs stay blank:
+  // their values are never displayed back).
   if (data.trade_size_usd != null) $('setting-trade-size').value = data.trade_size_usd;
   if (data.scan_interval_sec != null) $('setting-scan-interval').value = data.scan_interval_sec;
   if (data.min_profit_usd != null) {
@@ -318,17 +522,18 @@ async function refreshAll() {
     await loadStatus();
     await loadOpportunities();
     await loadLogs();
-    hideErrorBanner();
+    if (!state.rpcDown) hideErrorBanner();
   } catch (err) {
-    showErrorBanner('API unreachable — retrying automatically. (' + err.message + ')');
+    showApiBanner('API unreachable — retrying automatically. (' + err.message + ')');
   }
 }
 
 function schedulePolling() {
   if (state.pollTimer) window.clearInterval(state.pollTimer);
-  var ms = Math.min(Math.max(state.scanIntervalSec, 5), 60) * 1000;
+  var sec = state.effectiveScanIntervalSec || state.scanIntervalSec;
+  var ms = Math.min(Math.max(sec, 5), 60) * 1000;
   state.pollTimer = window.setInterval(refreshAll, ms);
-  $('refresh-note').textContent = 'Auto-refresh: every ' + state.scanIntervalSec + 's';
+  $('refresh-note').textContent = 'Auto-refresh: every ' + sec + 's';
 }
 
 /* ---------- actions ---------- */
@@ -390,6 +595,10 @@ function clearFilters() {
 
 async function saveSettings() {
   var rpcUrl = $('setting-rpc-url').value.trim();
+  var rpcUrlsRaw = $('setting-rpc-urls').value.trim();
+  var rpcUrls = rpcUrlsRaw
+    ? rpcUrlsRaw.split(',').map(function (s) { return s.trim(); }).filter(function (s) { return s; })
+    : [];
   var tradeSize = Number($('setting-trade-size').value);
   var interval = Number($('setting-scan-interval').value);
   var minProfit = Number($('setting-min-profit').value);
@@ -399,9 +608,16 @@ async function saveSettings() {
     showToast('Scan interval must be between 5 and 60 seconds.', true);
     return;
   }
+  for (var i = 0; i < rpcUrls.length; i++) {
+    if (!/^https?:\/\//.test(rpcUrls[i])) {
+      showToast('Each BSC RPC URL must start with http:// or https://.', true);
+      return;
+    }
+  }
 
   var payload = {};
   if (rpcUrl) payload.bsc_rpc_url = rpcUrl; // omitted when blank = keep default; never echoed back
+  if (rpcUrls.length) payload.bsc_rpc_urls = rpcUrls;
   if (!isNaN(tradeSize)) payload.trade_size_usd = tradeSize;
   if (!isNaN(interval)) payload.scan_interval_sec = interval;
   if (!isNaN(minProfit)) payload.min_profit_usd = minProfit;
@@ -409,7 +625,9 @@ async function saveSettings() {
 
   try {
     await postConfig(payload);
-    $('setting-rpc-url').value = ''; // never keep/display the RPC URL value
+    // Never keep/display RPC URL values after saving.
+    $('setting-rpc-url').value = '';
+    $('setting-rpc-urls').value = '';
     showToast('Settings saved.');
     await refreshAll();
   } catch (err) {
