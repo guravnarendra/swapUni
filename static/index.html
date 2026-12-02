@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>BSC Arb Finder — Scanner Only</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+  <!-- Top banner: always visible -->
+  <div class="top-banner" role="note">
+    <p>Scanner only — no trades executed. This tool only finds opportunities, it never swaps or signs transactions.</p>
+    <span class="mode-badge demo" id="mode-badge">DEMO</span>
+  </div>
+
+  <!-- API unreachable banner -->
+  <div class="error-banner" id="error-banner" role="alert"></div>
+
+  <div class="container">
+    <header class="page-header">
+      <h1>BSC Arb Finder</h1>
+      <p>PancakeSwap vs Uniswap V3 vs Biswap — BSC scanner</p>
+    </header>
+
+    <!-- Status bar -->
+    <section class="card" aria-label="Scanner status">
+      <h2>Status</h2>
+      <div class="status-grid">
+        <div class="stat"><label>Scanner</label><span class="pill stopped" id="status-running">Stopped</span></div>
+        <div class="stat"><label>RPC Status</label><span class="pill demo" id="status-rpc">—</span></div>
+        <div class="stat"><label>Block Number</label><strong id="status-block">—</strong></div>
+        <div class="stat"><label>Latency</label><strong id="status-latency">—</strong></div>
+        <div class="stat"><label>Last Scan</label><strong id="status-last-scan">—</strong></div>
+        <div class="stat"><label>Scan Count</label><strong id="status-scan-count">0</strong></div>
+        <div class="stat"><label>Opportunities Found</label><strong id="status-opps-found">0</strong></div>
+        <div class="stat"><label>Pairs Scanned</label><strong id="status-pairs-scanned">0</strong></div>
+      </div>
+    </section>
+
+    <!-- Controls -->
+    <div class="controls">
+      <button type="button" class="primary" id="btn-start">Start Scan</button>
+      <button type="button" class="danger" id="btn-stop">Stop Scan</button>
+      <button type="button" class="secondary" id="btn-refresh">Refresh Now</button>
+      <span class="refresh-note" id="refresh-note">Auto-refresh: —</span>
+    </div>
+
+    <!-- Best opportunity -->
+    <section class="card best-card none" id="best-card" aria-label="Best opportunity">
+      <h2>Best Opportunity</h2>
+      <div id="best-content">
+        <p class="empty-state">No profitable opportunity above threshold right now.</p>
+      </div>
+    </section>
+
+    <!-- Filters -->
+    <section class="card" aria-label="Filters">
+      <h2>Filters</h2>
+      <div class="filters">
+        <div class="field">
+          <label for="filter-min-profit">Min Profit (USD)</label>
+          <input type="number" id="filter-min-profit" min="0" step="0.01" placeholder="e.g. 1.00">
+        </div>
+        <div class="field">
+          <label for="filter-min-spread">Min Spread (%)</label>
+          <input type="number" id="filter-min-spread" min="0" step="0.01" placeholder="e.g. 0.50">
+        </div>
+        <div class="field">
+          <label for="filter-pair">Pair Search</label>
+          <input type="text" id="filter-pair" placeholder="e.g. WBNB, USDT, CAKE…">
+        </div>
+        <div class="field">
+          <label for="filter-dex">Buy DEX</label>
+          <select id="filter-dex">
+            <option value="all">All</option>
+            <option value="PancakeSwap">PancakeSwap</option>
+            <option value="Uniswap V3">Uniswap V3</option>
+            <option value="Biswap">Biswap</option>
+          </select>
+        </div>
+        <button type="button" class="primary" id="btn-apply-filters">Apply Filters</button>
+        <button type="button" class="secondary" id="btn-clear-filters">Clear</button>
+      </div>
+    </section>
+
+    <!-- Opportunities table -->
+    <section class="card" aria-label="Opportunities">
+      <h2>Opportunities</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Pair</th>
+              <th>Buy DEX</th>
+              <th>Sell DEX</th>
+              <th>Buy Price</th>
+              <th>Sell Price</th>
+              <th class="sortable" id="th-spread" data-sort="spread_pct">Spread % ↕</th>
+              <th>Gross $</th>
+              <th>Fees $</th>
+              <th class="sortable" id="th-net" data-sort="net_profit_usd">Net Profit $ ↕</th>
+              <th>Trade Size</th>
+            </tr>
+          </thead>
+          <tbody id="opps-body">
+            <tr><td colspan="10" class="empty-state">No opportunities found yet.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="table-count" id="opps-count"></p>
+    </section>
+
+    <!-- Settings -->
+    <section class="card" aria-label="Settings">
+      <h2>Settings</h2>
+      <div class="settings-grid">
+        <div class="field">
+          <label for="setting-rpc-url">BSC RPC URL <span class="hint">(optional — value is never displayed back)</span></label>
+          <input type="text" id="setting-rpc-url" placeholder="Leave blank for default public RPC" autocomplete="off">
+        </div>
+        <div class="field">
+          <label for="setting-trade-size">Trade Size (USD)</label>
+          <input type="number" id="setting-trade-size" min="0" step="1">
+        </div>
+        <div class="field">
+          <label for="setting-scan-interval">Scan Interval (sec, 5–60)</label>
+          <input type="number" id="setting-scan-interval" min="5" max="60" step="1">
+        </div>
+        <div class="field">
+          <label for="setting-min-profit">Min Profit (USD)</label>
+          <input type="number" id="setting-min-profit" min="0" step="0.01">
+        </div>
+        <div class="field">
+          <label for="setting-min-spread">Min Spread (%)</label>
+          <input type="number" id="setting-min-spread" min="0" step="0.01">
+        </div>
+      </div>
+      <div class="controls" style="margin-top: 14px; margin-bottom: 0;">
+        <button type="button" class="primary" id="btn-save-settings">Save Settings</button>
+      </div>
+      <div class="env-status" id="env-status" aria-label="Environment status">
+        <span>BSC_RPC_URL: <strong id="env-bsc-rpc-url" class="not-set">Not set</strong></span>
+        <span>SCAN_INTERVAL_SEC: <strong id="env-scan-interval">Not set</strong></span>
+        <span>TRADE_SIZE_USD: <strong id="env-trade-size">Not set</strong></span>
+        <span>MIN_PROFIT_USD: <strong id="env-min-profit">Not set</strong></span>
+        <span>MIN_SPREAD_PCT: <strong id="env-min-spread">Not set</strong></span>
+      </div>
+    </section>
+
+    <!-- Live logs -->
+    <section class="card" aria-label="Live logs">
+      <h2>Live Logs</h2>
+      <div class="logs-list" id="logs-list">
+        <p class="empty-state">No logs yet.</p>
+      </div>
+    </section>
+
+    <!-- How it works -->
+    <section class="card info-box" aria-label="How it works">
+      <h2>How it works</h2>
+      <ul>
+        <li>A spread is the price gap for the same pair between two DEXes — buy low on one, sell high on the other. Only spreads that stay profitable after all fees are shown.</li>
+        <li>Fees already subtracted: PancakeSwap 0.25%, Biswap 0.30%, Uniswap V3 by pool tier, flash loan 0.09%, plus gas ~$0.05 per trade.</li>
+        <li>This finder costs $0 except hosting — the $40 is only a gas reserve for real trading later, not needed to run this scanner.</li>
+      </ul>
+    </section>
+
+    <footer>No wallet / no private key / no API key required.</footer>
+  </div>
+
+  <div class="toast" id="toast" role="status"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
